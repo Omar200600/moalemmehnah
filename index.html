@@ -194,12 +194,13 @@
       <div class="chat">
         <div class="messages" id="messages"></div>
 
+        <!-- الأزرار السريعة المربوطة بالمهنة الحالية -->
         <div class="quick-actions" id="quickActions">
-          <button class="btn-quick" onclick="sendQuickText('الخطوة التالية من فضلك ➡️')">الخطوة التالية ➡️</button>
-          <button class="btn-quick" onclick="sendQuickText('أعطني مثالاً عملياً أو عطلاً شائعاً 🤔')">مثال عملي / عطل 🤔</button>
-          <button class="btn-quick btn-3d-action" onclick="sendQuickText('كيف أنشئ مجسم ثلاثي الأبعاد وأتحكم بالكاميرا؟ 🧊')">🧊 إضافة مجسم 3D</button>
-          <button class="btn-quick btn-3d-action" onclick="sendQuickText('أريد اختباراً تفاعلياً قصيراً لقياس فهمي لهذه الخطوة 🎯')">🎯 اختبار قصير</button>
-          <button class="btn-quick" onclick="sendQuickText('كرر أو وضح هذا الجزء بأسلوب أبسط 🔄')">توضيح أبسط 🔄</button>
+          <button class="btn-quick" onclick="sendQuickText('الخطوة التالية من فضلك ➡️', 'next')">الخطوة التالية ➡️</button>
+          <button class="btn-quick" onclick="sendQuickText('أعطني مثالاً عملياً أو عطلاً شائعاً 🤔', 'example')">مثال عملي / عطل 🤔</button>
+          <button class="btn-quick btn-3d-action" onclick="sendQuickText('كيف أنشئ مجسم ثلاثي الأبعاد وأتحكم بالكاميرا؟ 🧊', '3d')">🧊 إضافة مجسم 3D</button>
+          <button class="btn-quick btn-3d-action" onclick="sendQuickText('أريد اختباراً تفاعلياً قصيراً لقياس فهمي لهذه الخطوة 🎯', 'quiz')">🎯 اختبار قصير</button>
+          <button class="btn-quick" onclick="sendQuickText('كرر أو وضح هذا الجزء بأسلوب أبسط 🔄', 'simplify')">توضيح أبسط 🔄</button>
         </div>
 
         <div class="input-area">
@@ -293,7 +294,7 @@
 
       const lastAiMsg = [...session.messages].reverse().find(m => m.role === 'ai');
       if (lastAiMsg) {
-        document.getElementById("boardText").textContent = "📖 سبورة 3D Axis: " + lastAiMsg.text.substring(0, 85) + "...";
+        document.getElementById("boardText").textContent = "📖 سبورة 3D Axis: " + lastAiMsg.text.substring(0, 90) + "...";
       }
     }
 
@@ -322,6 +323,7 @@
         const title = document.createElement("span");
         title.className = "title";
         title.textContent = s.title;
+        title.title = s.title;
 
         const delBtn = document.createElement("button");
         delBtn.className = "btn-del-session";
@@ -344,63 +346,97 @@
       return msg;
     }
 
-    function sendQuickText(text) {
+    function sendQuickText(text, actionType = "general") {
+      const activeSession = sessions.find(s => s.id === currentSessionId);
+      const prof = activeSession && activeSession.profession ? ` في مهنة "${activeSession.profession}"` : "";
+      const actionMap = {
+        next: `الخطوة التالية${prof} من فضلك`,
+        example: `أعطني مثالاً عملياً أو عطلاً شائعاً${prof}`,
+        "3d": `كيف أنشئ مجسماً ثلاثي الأبعاد وأتحكم بالكاميرا${prof}؟`,
+        quiz: `أريد اختباراً تفاعلياً قصيراً لقياس فهمي${prof}`,
+        simplify: `كرر أو وضح هذا الجزء بأسلوب أبسط${prof}`
+      };
+      document.getElementById("userInput").dataset.actionPrompt = actionMap[actionType] || text;
       document.getElementById("userInput").value = text;
       sendMessage();
     }
 
-    /* دالة الاتصال الذكي بـ Pollinations بدون مفتاح: POST أولاً ثم GET احتياطي مع إعادة المحاولة */
-    async function fetchPollinationsAI(systemPrompt, recentMessages) {
-      const formattedMessages = [
-        { role: "system", content: systemPrompt },
-        ...recentMessages.map(m => ({
-          role: m.role === "ai" ? "assistant" : "user",
-          content: m.text.slice(0, 600)
-        }))
-      ];
+    async function fetchWithTimeout(url, options = {}, timeoutMs = 8000) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        return await fetch(url, { ...options, signal: controller.signal });
+      } finally {
+        clearTimeout(timer);
+      }
+    }
 
-      // المحاولة 1: عبر POST (أفضل للنصوص الطويلة)
+    /* ضغط نافذة السياق (آخر 4 رسائل مختصرة) + إرسال ذكي بدون مفتاح */
+    async function fetchPollinationsAI(systemPrompt, recentMessages, effectiveUserText) {
+      const compressedHistory = recentMessages.slice(-4).map(m => ({
+        role: m.role === "ai" ? "assistant" : "user",
+        content: m.text.replace(/\s+/g, " ").trim().slice(0, 320)
+      }));
+
+      const messagesPayload = [
+        { role: "system", content: systemPrompt },
+        ...compressedHistory
+      ];
+      if (messagesPayload.length && messagesPayload[messagesPayload.length - 1].role === "user") {
+        messagesPayload[messagesPayload.length - 1].content = effectiveUserText.slice(0, 400);
+      }
+
+      // 1) محاولة POST مضغوطة (مع إعادة محاولة واحدة)
       for (let attempt = 1; attempt <= 2; attempt++) {
         try {
-          const response = await fetch("https://text.pollinations.ai/", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              messages: formattedMessages,
-              model: "openai",
-              private: true
-            })
-          });
-          if (response.ok) {
-            const text = (await response.text()).trim();
-            if (text) return text;
+          const resp = await fetchWithTimeout(
+            "https://text.pollinations.ai/",
+            {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                messages: messagesPayload,
+                model: "openai",
+                private: true
+              })
+            },
+            8500
+          );
+          if (resp.ok) {
+            const reply = (await resp.text()).trim();
+            if (reply) return reply;
           }
-        } catch (err) {
-          console.warn("POST attempt failed:", attempt, err);
+        } catch (e) {
+          console.warn("POST retry:", attempt, e.name);
         }
-        await new Promise(r => setTimeout(r, 1200));
+        await new Promise(r => setTimeout(r, 900));
       }
 
-      // المحاولة 2 (مسار احتياطي): عبر GET مختصر
-      let shortPrompt = systemPrompt + "\n\n";
-      recentMessages.slice(-2).forEach(m => {
-        shortPrompt += (m.role === "user" ? "الطالب: " : "المعلم: ") + m.text.slice(0, 250) + "\n";
-      });
-      shortPrompt += "المعلم:";
+      // 2) مسار احتياطي GET مختصر جداً للشبكات الضعيفة
+      const compactContext = compressedHistory
+        .slice(-3)
+        .map(m => (m.role === "user" ? "ط: " : "م: ") + m.content.slice(0, 140))
+        .join(" | ");
 
-      const getResp = await fetch(`https://text.pollinations.ai/${encodeURIComponent(shortPrompt)}`);
+      const getPrompt = `${systemPrompt.slice(0, 220)} | ${compactContext} | سؤال: ${effectiveUserText.slice(0, 180)}`;
+      const getResp = await fetchWithTimeout(
+        `https://text.pollinations.ai/${encodeURIComponent(getPrompt)}`,
+        {},
+        8500
+      );
       if (getResp.ok) {
-        const text = (await getResp.text()).trim();
-        if (text) return text;
+        const reply = (await getResp.text()).trim();
+        if (reply) return reply;
       }
 
-      throw new Error("SERVER_BUSY");
+      throw new Error("CONNECTION_FAILED");
     }
 
     async function sendMessage() {
       if (isSending) return;
       const input = document.getElementById("userInput");
-      let userText = input.value.trim();
+      const userText = input.value.trim();
+      const effectiveText = (input.dataset.actionPrompt || userText).trim();
       if (!userText || !currentSessionId) return;
 
       const activeSession = sessions.find(s => s.id === currentSessionId);
@@ -408,7 +444,7 @@
 
       if (!activeSession.profession && activeSession.messages.length <= 2) {
         activeSession.profession = userText;
-        activeSession.title = userText.substring(0, 20);
+        activeSession.title = userText.substring(0, 36);
       } else if (!activeSession.profession && activeSession.messages.length > 2) {
         activeSession.profession = activeSession.title;
       }
@@ -416,6 +452,7 @@
       activeSession.messages.push({ role: "user", text: userText });
       addMessageUI(userText, "user");
       input.value = "";
+      delete input.dataset.actionPrompt;
       saveSessions();
 
       isSending = true;
@@ -423,29 +460,28 @@
       const thinkingMsg = addMessageUI("المعلم المهني يجهز لك الدرس الثلاثي الأبعاد...", "ai", "thinking");
 
       const currentProfession = activeSession.profession || "المهنة الحالية";
-      const systemPrompt = `أنت "المعلم المهني الافتراضي الخبير" في منصة 3D Axis التعليمية. نتعلم حالياً مهنة: "${currentProfession}".
-قواعد صارمة:
-1. اشرح بأسلوب مشوق وعملي باللغة العربية الفصحى المبسطة.
-2. قدم خطوة واحدة فقط في كل مرة، واربطها ببيئة 3D Axis (مجسمات، كاميرا، تطبيق عملي).
-3. إذا طلب اختباراً أو مثالاً أو الخطوة التالية، نفذها بدقة واختم بسؤال تحقق قصير.
-4. لا تسأل عن اسم المهنة مجدداً، وتحدث كأستاذ محاور مباشرة.`;
+      const systemPrompt = `أنت "المعلم المهني الافتراضي الخبير" في منصة 3D Axis. المهنة الحالية: "${currentProfession}".
+قواعد:
+- اشرح خطوة واحدة عملية وواضحة بالعربية المبسطة واربطها بـ 3D Axis (المجسمات، الكاميرا، التطبيق).
+- نفذ طلبات (الخطوة التالية، مثال/عطل، مجسم 3D، اختبار قصير، تبسيط) مباشرة على مهنة "${currentProfession}".
+- لا تسأل عن اسم المهنة مجدداً واختم بسؤال تحقق قصير.`;
 
-      const recentMessages = activeSession.messages.slice(-4);
+      const recentMessages = activeSession.messages.slice(-5);
 
       try {
-        const aiReply = await fetchPollinationsAI(systemPrompt, recentMessages);
+        const aiReply = await fetchPollinationsAI(systemPrompt, recentMessages, effectiveText);
         thinkingMsg.remove();
 
         activeSession.messages.push({ role: "ai", text: aiReply });
         saveSessions();
 
         addMessageUI(aiReply, "ai");
-        document.getElementById("boardText").textContent = "📖 سبورة 3D Axis: " + aiReply.substring(0, 85) + "...";
+        document.getElementById("boardText").textContent = "📖 سبورة 3D Axis: " + aiReply.substring(0, 90) + "...";
         speak(aiReply);
       } catch (error) {
         console.error(error);
         thinkingMsg.remove();
-        addMessageUI("⚠️ عذراً، خادم الذكاء الاصطناعي المجاني عليه ضغط مؤقت الآن. انتظر ثوانٍ قليلة ثم اضغط زر (إرسال) أو (الخطوة التالية) مرة أخرى.", "ai");
+        addMessageUI("⚠️ تعذّر إتمام الرد الآن بسبب ضعف الشبكة أو ضغط مؤقت على الخادم المجاني. انتظر قليلاً ثم اضغط (إرسال) أو (الخطوة التالية).", "ai");
       } finally {
         isSending = false;
         sendBtn.disabled = false;
